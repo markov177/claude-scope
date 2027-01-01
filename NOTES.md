@@ -8,6 +8,8 @@
 Linked from `~/coding/claude/bin`; the file is `claude_scope.py`. Its Bash completion is linked from
 `~/coding/claude/share/bash-completion/completions`.
 
+The `/scope` skill is in `skill/`, linked from `~/.claude/skills/scope`.
+
 ## Documented in
 - `README.md`: commands, which files count, limits, tests
 - `KICKOFF.md`: the original brief, with the facts known then

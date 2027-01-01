@@ -1,7 +1,7 @@
 # claude-scope
 
 Shows where a folder's Claude Code config comes from, and sets which skills, plugins and MCP servers load
-there. Python 3.13+, standard library only. Linked as `~/coding/claude/bin/claude-scope`. The brief is
+there. Python 3.13+, standard library only. The brief is
 `KICKOFF.md`, from when the tool was called `claude-pick`.
 
 ```
@@ -67,6 +67,24 @@ It shows the difference and asks, unless `--yes` is given. These keys are accept
 
 It refuses other keys, unknown names, and choices that another file would overrule. It also refuses a folder
 that isn't the root of a repository: run `git init` first, or the settings would go to the repository around it.
+
+## The /scope skill
+
+`skill/SKILL.md` lets Claude use the tool. It is linked as `~/.claude/skills/scope`.
+
+    claude "/scope why does /pinky not show up here?"     # answers from `why`, `sources` and `list`
+    claude "/scope suggest a static site, no servers"     # writes .claude/settings.suggested.json, with reasons
+
+Use that file with `claude-scope check`, or take all of it with `claude-scope apply .claude/settings.suggested.json`.
+
+## Install
+
+    git clone https://github.com/markov177/claude-scope && cd claude-scope
+    ln -s "$PWD/claude_scope.py" ~/.local/bin/claude-scope     # any folder on PATH
+    ln -s "$PWD/skill" ~/.claude/skills/scope                  # optional
+    source completion/claude-scope.bash                        # optional, in ~/.bashrc; needs bash-completion 2.12
+
+Made and tested on Linux.
 
 ## Which files count
 
