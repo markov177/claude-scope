@@ -12,7 +12,7 @@ _claude_scope()
     if [[ ${#COMPREPLY[@]} -eq 0 && $cword -gt 1 ]]; then
         case ${words[1]} in
             apply | conf) compopt -o default ;;
-            list | sources | why | edit) compopt -o dirnames ;;
+            list | sources | why | check | edit) compopt -o dirnames ;;
         esac
     fi
     return 0

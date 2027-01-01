@@ -2,7 +2,8 @@
 """Show and change what Claude Code loads in a folder, and which file decides it.
 
   look    list (what is on), sources (which files count), why (what decided one name)
-  change  edit (one name, in any file), conf (one file, all its names), apply (many, from JSON)
+  change  check (review what was suggested), edit (one name, in any file), conf (one file, all its names),
+          apply (many, from JSON)
 
 Run it in a project's folder, before starting `claude`. The project's own settings are kept at the root of its
 git repository (in a worktree, of the main checkout), because that is the file Claude Code uses.
@@ -22,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
@@ -31,6 +33,7 @@ CFG = Path(CUSTOM_CFG).absolute() if CUSTOM_CFG else HOME / ".claude"
 STATE = CFG / ".claude.json" if CUSTOM_CFG else HOME / ".claude.json"
 MANAGED = Path("/etc/claude-code")
 LOCAL, SHARED = ".claude/settings.local.json", ".claude/settings.json"
+SUGGESTED = ".claude/settings.suggested.json"  # ours, not Claude Code's: what `check` asks about
 
 ON, NAME, MANUAL, OFF = "on", "name-only", "user-invocable-only", "off"
 STATES = [ON, NAME, MANUAL, OFF]  # from least to most restrictive
@@ -1320,6 +1323,7 @@ def check_recommendation(scope, data):
         elif value.removesuffix("[1m]") not in MODELS and not re.fullmatch(r"claude-[a-z0-9.-]+(\[1m\])?", value):
             warnings.append(f"model: {value!r} is not a name I know; Claude Code only finds out at the first request")
         want(SETTINGS, key, value, key)
+    scope.suggested = [(item, item.value, value) for item, value, _ in wanted]  # with the value before
     for item, value, label in wanted:
         if item.value != value and not scope.want(item, scope.target, value, whole=True):
             problems.append(f"{label}: has no effect here; decided by {tilde(item.by.path)}")
@@ -1364,6 +1368,102 @@ def cmd_apply(args):
     return 0
 
 
+# --- check
+
+class CheckScreen(ConfScreen):
+    keys = "space change  n name only  m only /name  u leave as it is now"
+
+    def __init__(self, scope, reasons, problems):
+        super().__init__(scope, scope.target)
+        self.reasons, self.problems = reasons, problems
+        self.before = {id(i): (old, new) for i, old, new in scope.suggested}
+        scope.evaluate()
+
+    def title(self):
+        left = sum(i.value != new for i, _, new in self.scope.suggested)
+        found = [[("Suggested settings for ", ""), (tilde(self.scope.place.start), "bold")],
+                 [(f"Enter writes them to {tilde(self.source.path)}" + (f"; {left} changed by you" if left else ""), "dim")]]
+        return found + [[(f"Can't be used: {p}", "red")] for p in self.problems[:5]]
+
+    def lines(self):
+        width = min(46, max((len(i.name) for i in self.items), default=0))
+        found = []
+        for section in dict.fromkeys(i.section for i in self.items if id(i) in self.before):
+            found += ([(None, [])] if found else []) + [(None, [(section, "bold")])]
+            for i in self.items:
+                if i.section != section or id(i) not in self.before:
+                    continue
+                old, new = self.before[id(i)]
+                mine = i.value != new
+                was = "already so" if i.value == old else f"now {show(i, old)}"
+                found.append((i, [(" * " if mine else "   ", "yellow"), (f"{mark(i, i.value)} ", look(i, i.value)), (f"{i.name:<{width}}  ", ""),
+                                  (f"{show(i, i.value):<24} ", look(i, i.value)), (was, "dim")]))
+                found.append((None, [(f"       {reason_for(i, self.reasons)}", "dim")]))
+        others = [line for line in super().lines() if line[0] is None or id(line[0]) not in self.before]
+        return found + [(None, []), (None, [("Not suggested, left as they are", "bold")]), (None, [])] + others
+
+    def press(self, key, item):
+        if key == "u":
+            if id(item) in self.before and not self.scope.want(item, self.source, self.before[id(item)][0], whole=True):
+                self.message = "That can't be restored here."
+            elif id(item) not in self.before:
+                put(item, self.source.data, own(item, self.scope.saved[id(self.source)]))
+        elif key in " nm":
+            super().press(key, item)
+
+
+def reason_for(item, reasons):
+    names = [item.name, BUNDLED_KEY if item.name == BUNDLED else item.name.split("@")[0]]
+    return " ".join(next((reasons[n] for n in names if isinstance(reasons.get(n), str)), "no reason given").split())
+
+
+def cmd_check(args):
+    place = find_place(args.dir)
+    path = place.local / SUGGESTED
+    if (place.start / SUGGESTED).exists() and (place.root is None or place.local != place.start):
+        raise Error(f"{tilde(place.start)} has suggestions, but it is not the root of a git repository.\n"
+                    f"Run `git init` there first; otherwise Claude Code uses the settings of the folder around it.")
+    data, status = read_json(path)
+    if status == "broken":
+        raise Error(f"{tilde(path)} is not valid JSON")
+    if status == "no file":
+        print(f"No suggestions for {tilde(place.local)}. `claude-scope conf` changes its settings.")
+        return 0
+    if data.get("reviewed") and not args.again:
+        print(f"Suggestions reviewed on {data['reviewed']}; --again shows them once more.")
+        return 0
+    if not isinstance(data.get("settings"), dict):
+        raise Error(f'{tilde(path)} must have the form {{"settings": {{...}}, "reasons": {{"NAME": "..."}}}}')
+    reasons = part(data, "reasons", dict)
+    target = None
+
+    def make():
+        nonlocal target
+        scope = Scope(args.dir)
+        target = scope.target
+        broken(scope, target)
+        problems, warnings = check_recommendation(scope, data)
+        scope.evaluate()
+        return CheckScreen(scope, reasons, problems + warnings)
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return print_suggestions(make())
+    if code := interact(make):
+        return code
+    write(path, {**read_json(path)[0], "reviewed": time.strftime("%Y-%m-%d")})
+    return 0
+
+
+def print_suggestions(screen):
+    """Without a terminal: for Claude, to see that its suggestions are usable. Writes nothing."""
+    print(f"Suggested for {paint(tilde(screen.scope.place.start), 'bold')}, not written yet")
+    for i, old, new in screen.scope.suggested:
+        print(f"  {paint(mark(i, new), look(i, new))} {i.name}: {show(i, new)}" + paint("  already so" if old == new else f"  now {show(i, old)}", "dim"))
+        wrapped(reason_for(i, screen.reasons), 6, "dim")
+    for p in screen.problems:
+        print(paint(f"Can't be used: {p}", "red"))
+    return 2 if screen.problems else 0
+
+
 # --- command line
 
 class Parser(argparse.ArgumentParser):
@@ -1380,7 +1480,7 @@ def build_parser():
                 formatter_class=raw, description=__doc__,
                 epilog="DIR is the folder claude would be started in (default: the current one).\n"
                        "`claude-scope help COMMAND` explains one command. -h and --help do the same as `help`.\n\n"
-                       "Typical use:  claude-scope conf && claude")
+                       "Typical use:  claude-scope check && claude")
     sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND", title="commands", prog="claude-scope")
 
     def command(name, func, text, more="", usage=None):
@@ -1418,6 +1518,16 @@ def build_parser():
     kinds(p, everything=False)
     p.add_argument("name", nargs="?", metavar="NAME")
     end(p)
+    p = command("check", cmd_check, "review the settings suggested for a project, before starting claude there",
+                f"Whoever prepares a project, usually Claude, puts suggestions in its {SUGGESTED}:\n"
+                '  {"settings": {"skillOverrides": {"pinky": "off"}}, "reasons": {"pinky": "no phone work"}}\n'
+                "\"settings\" takes what `apply` takes. check shows each with its reason; you accept or change them, and\n"
+                "Enter writes .claude/settings.local.json. Nothing is in effect before that.\n\n"
+                "It asks once: with nothing left to review it ends with status 0, so `claude-scope check && claude`\n"
+                "can be used every time. Without a terminal it only prints the suggestions and any problems.\n\n"
+                "Exit status: 0 saved or nothing to review, 1 quit, 2 error or unusable suggestions.", usage="[--again] [DIR]")
+    p.add_argument("--again", action="store_true", help="also show suggestions that were reviewed before")
+    end(p, json_flag=False)
     p = command("edit", cmd_edit, "change one NAME, in any of the files that can set it",
                 "Shows each settings file with the value it gives NAME, and the result as you change them.\n"
                 "An instruction file opens in $EDITOR. NAME and the flags are as for `why`.\n\n"
@@ -1436,12 +1546,9 @@ def build_parser():
     p.add_argument("source", nargs="?", default="local", metavar="SOURCE")
     end(p, json_flag=False)
     p = command("apply", cmd_apply, "set many values at once from a JSON file, after checking them",
-                "The counterpart of `list --json`, for scripts and for Claude, which can't use the screens of edit and\n"
-                "conf. Two uses:\n\n"
-                "  Copy one project's choices to another:\n"
-                "    claude-scope list --json OLD | claude-scope apply --yes - NEW\n"
-                "  Write the settings Claude recommends for a new project: it picks names from `list --json`, writes\n"
-                "  them to FILE, and you approve the difference that apply shows.\n\n"
+                "The counterpart of `list --json`, for scripts. For example, to copy one project's choices to another:\n"
+                "  claude-scope list --json OLD | claude-scope apply --yes - NEW\n"
+                "To be asked about suggestions one by one, use `check`.\n\n"
                 f"FILE has the form of a settings file, with any of: {', '.join(APPLY_KEYS)}.\n"
                 "It can also be the whole output of `list --json`; - reads standard input. Unknown names and choices\n"
                 "without effect are refused. DIR must be the root of a git repository.\n\n"

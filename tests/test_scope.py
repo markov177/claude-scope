@@ -11,7 +11,7 @@ import termios
 import time
 import unittest
 
-from fixture import LOCAL, SHARED, TOOL, Tree, deny, servers
+from fixture import LOCAL, SHARED, SUGGESTED, TOOL, Tree, deny, servers
 
 SECRET = "s3cr3t-value"
 
@@ -306,6 +306,45 @@ class Screens(ScopeTest):
         self.assertEqual((t.home / "opened").read_text().split(), [str(t.repo / "CLAUDE.md"), str(t.repo / ".mcp.json"), str(t.cfg / "settings.json")])
         self.assertIn("running sessions rewrite", self.screen("conf", t.cfg / ".claude.json")[1])
 
+    def suggest(self, settings, reasons=None, base=None):
+        self.t.write((base or self.t.repo) / SUGGESTED, {"settings": settings, "reasons": reasons or {}})
+
+    def test_check_accepts_suggestions_once(self):
+        self.suggest({"skillOverrides": {"one": "off", "two": "on"}}, {"one": "not needed here"})
+        status, out = self.screen("check", keys="\r")
+        self.assertEqual((status, self.t.local()), (0, {"skillOverrides": {"one": "off", "two": "on"}}))
+        self.assertIn("not needed here", out)
+        status, out = self.screen("check")
+        self.assertEqual(status, 0)
+        self.assertIn("reviewed on", out)
+        self.assertEqual(self.screen("check", "--again", keys="q")[0], 1)
+
+    def test_check_lets_me_change_them(self):
+        self.suggest({"skillOverrides": {"one": "off", "two": "on"}})
+        self.assertEqual(self.screen("check", keys="ujn\r")[0], 0)  # one: as it was; two: name only
+        self.assertEqual(self.t.local(), {"skillOverrides": {"two": "name-only"}})
+
+    def test_check_quit_writes_nothing_and_asks_again(self):
+        self.suggest({"skillOverrides": {"one": "off"}})
+        for _ in range(2):
+            self.assertEqual((self.screen("check", keys="q")[0], self.t.local()), (1, None))
+
+    def test_check_shows_what_it_cannot_use(self):
+        self.suggest({"skillOverrides": {"one": "off", "nope": "on"}})
+        status, out = self.screen("check", keys="\r")
+        self.assertIn("nope: no such skill", out)
+        self.assertEqual((status, self.t.local()), (0, {"skillOverrides": {"one": "off"}}))
+
+    def test_check_without_a_terminal(self):
+        self.assertIn("No suggestions", self.ok("check"))
+        self.suggest({"skillOverrides": {"one": "off"}}, {"one": "why not"})
+        self.assertIn("why not", self.ok("check"))
+        self.suggest({"skillOverrides": {"nope": "off"}})
+        self.assertEqual(self.t.run("check").returncode, 2)
+        self.assertIsNone(self.t.local())
+        self.suggest({}, base=self.t.sub)
+        self.assertIn("git init", self.refused("check", self.t.sub))
+
     def test_needs_a_terminal(self):
         self.assertIn("needs a terminal", self.refused("conf"))
         self.assertIn("needs a terminal", self.refused("edit", "two"))
@@ -332,7 +371,7 @@ class CommandLine(ScopeTest):
         t.write(t.cfg / ".claude.json", servers("srv"))
         t.write(t.cfg / "settings.json", {"theme": "dark"})
         t.write(t.repo / "CLAUDE.md", "x")
-        self.assertEqual(self.complete(""), ["list", "sources", "why", "edit", "conf", "apply", "help"])
+        self.assertEqual(self.complete(""), ["list", "sources", "why", "check", "edit", "conf", "apply", "help"])
         self.assertEqual(self.complete("help", "wh"), ["why"])
         for command in ("why", "edit"):
             self.assertEqual(self.complete(command, "-m", ""), ["srv"])

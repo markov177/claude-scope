@@ -8,6 +8,7 @@ there. Python 3.13+, standard library only. Linked as `~/coding/claude/bin/claud
 claude-scope list [-l] [KIND] [--json] [DIR]    # what is on and off; -l adds descriptions
 claude-scope sources [KIND] [--json] [DIR]      # which files count; a KIND adds what each contributes
 claude-scope why [KIND] [--json] [NAME] [DIR]   # the file that decided NAME, and those it overrides
+claude-scope check [--again] [DIR]              # review suggested settings, before starting claude
 claude-scope edit [KIND] NAME [DIR]             # change one name, in any of the files that can set it
 claude-scope conf [SOURCE] [DIR]                # change one file, all its names: local, shared, user or a path
 claude-scope apply [--yes] FILE [DIR]           # set many values from JSON, after checking them
@@ -16,9 +17,9 @@ claude-scope help [COMMAND]                     # -h and --help do the same
 
 `KIND` is `-s` settings, `-m` MCP servers, `-i` instructions, `-k` skills, `-p` plugins; `list` and `sources` also
 take `-a` for all. It narrows Tab as well: `claude-scope why -m <TAB>` offers the MCP servers.
-`DIR` is the folder `claude` would be started in. Typical use: `claude-scope conf && claude`.
+`DIR` is the folder `claude` would be started in. Typical use: `claude-scope check && claude`.
 
-Exit status: 0; 1 if you quit `edit` or `conf` or don't confirm `apply`; 2 for an error or a refusal.
+Exit status: 0; 1 if you quit `check`, `edit` or `conf` or don't confirm `apply`; 2 for an error or a refusal.
 Colors are left out when the output isn't a terminal or `NO_COLOR` is set; `FORCE_COLOR` keeps them.
 
 ## What it writes
@@ -28,14 +29,30 @@ before. `conf` removes an entry that equals what the weaker files give, `edit` w
 project's local file is at the main checkout's root, also from a subfolder or worktree; the screen says so.
 In both, `e` opens the file in `$EDITOR`. `~/.claude.json` is never written, because running sessions rewrite it.
 
+## check
+
+Whoever prepares a project, usually Claude, picks names from `list --json` and writes suggestions to the project's
+`.claude/settings.suggested.json`. Claude Code doesn't read that file.
+
+```json
+{
+  "settings": {"skillOverrides": {"pinky": "off"}, "deniedMcpServers": [{"serverName": "cua"}]},
+  "reasons": {"pinky": "no phone work", "cua": "no sandboxes needed"}
+}
+```
+
+`claude-scope check` shows each with its reason. You accept or change them, and Enter writes `settings.local.json` and
+marks the suggestions as reviewed. After that, and in a project without suggestions, `check` ends at once with status
+0, so `claude-scope check && claude` always works. Without a terminal it prints the suggestions and any problems, so
+Claude can verify what it wrote.
+
 ## apply
 
-For scripts and for Claude, which can't use the two screens. It is the counterpart of `list --json`:
+For scripts. It is the counterpart of `list --json`:
 
     claude-scope list --json OLD | claude-scope apply --yes - NEW     # copy a project's choices
 
-For a new project Claude picks names from `list --json`, writes them to a file, and you approve the difference that
-`apply` shows:
+It shows the difference and asks, unless `--yes` is given. These keys are accepted, in `check` too:
 
 ```json
 {

@@ -8,6 +8,7 @@ from pathlib import Path
 
 TOOL = Path(__file__).resolve().parent.parent / "claude_scope.py"
 LOCAL, SHARED = ".claude/settings.local.json", ".claude/settings.json"
+SUGGESTED = ".claude/settings.suggested.json"
 
 
 def servers(*names):
