@@ -462,6 +462,11 @@ def own(item, data):
     return OFF if any(denies(e, item.name, item.server) for e in part(data, "deniedMcpServers", list)) else None
 
 
+def entry(item, data):
+    """What a file holds for an item, to see if it changed. A synced skill can have two entries, and own() sees one value."""
+    return [part(data, "skillOverrides", dict).get(k) for k in item.keys] if item.keys else own(item, data)
+
+
 def put(item, data, value):
     """Give an item a value in the data of one settings file; None removes it from there."""
     if item.section == SETTINGS or item.name == BUNDLED:
@@ -593,7 +598,7 @@ class Scope:
         """[(item, its new value in this file)]"""
         old = self.saved[id(source)]
         return [(i, own(i, source.data)) for i in self.items if (i.section != SETTINGS or simple(i))  # not the objects around them
-                and own(i, source.data) != own(i, old)]
+                and entry(i, source.data) != entry(i, old)]
 
 
 def simple(item):
