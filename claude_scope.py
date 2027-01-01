@@ -201,6 +201,15 @@ def imports(path, depth=4):
     return found
 
 
+def unquote(value):
+    if value[:1] == '"':
+        try:
+            return str(json.loads(value))
+        except ValueError:
+            pass
+    return value.strip("\"'")
+
+
 def frontmatter(path):
     """The simple `key: value` fields at the top of a Markdown file, including folded and block text."""
     fields, key = {}, None
@@ -212,7 +221,7 @@ def frontmatter(path):
         return fields
     for line in lines[1:]:
         if line.strip() == "---":
-            return {k: v.strip().strip("\"'") for k, v in fields.items()}
+            return {k: unquote(v.strip()) for k, v in fields.items()}
         if m := re.match(r"([\w-]+):(.*)", line):
             key, value = m[1], m[2].strip()
             fields[key] = "" if re.fullmatch(r"[>|][+-]?", value) else value

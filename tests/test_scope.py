@@ -107,12 +107,14 @@ class Reports(ScopeTest):
         t = self.t
         t.skill(t.cfg, "one", "skills")
         t.write(t.cfg / "skills/two/SKILL.md", "---\nname: two\ndescription: >-\n  Folded\n  text\ndisable-model-invocation: true\n---\n")
+        t.write(t.cfg / "skills/three/SKILL.md", '---\ndescription: "Say \\"hi\\""\n---\n')
         t.plugin("plug")
         t.write(t.cfg / "output-styles/mine.md", "---\nname: My style\n---\nx")
         data = t.json("catalog")
         about = {i["name"]: i["description"] for i in data["items"]}
         self.assertEqual((about["one"], about["plug@mk"]), ("About one", "About plug"))
         self.assertEqual(about["two"], "Folded text (Claude never starts it by itself.)")
+        self.assertEqual(about["three"], 'Say "hi"')
         self.assertIn("My style", data["outputStyles"])
 
 
