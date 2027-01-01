@@ -11,8 +11,8 @@ _claude_scope()
     # Without candidates the argument is a folder, or the FILE of apply.
     if [[ ${#COMPREPLY[@]} -eq 0 && $cword -gt 1 ]]; then
         case ${words[1]} in
-            apply) compopt -o default ;;
-            list | sources | why | catalog) compopt -o dirnames ;;
+            apply | conf) compopt -o default ;;
+            list | sources | why | edit) compopt -o dirnames ;;
         esac
     fi
     return 0

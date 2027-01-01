@@ -79,7 +79,7 @@ class Tree:
         return json.loads(r.stdout)
 
     def values(self, folder):
-        return {i["name"]: i["value"] for i in self.json("list", folder)}
+        return {i["name"]: i["value"] for i in self.json("list", folder)["items"]}
 
     def local(self, base=None):
         path = (base or self.repo) / LOCAL

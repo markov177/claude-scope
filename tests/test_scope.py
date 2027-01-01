@@ -1,11 +1,13 @@
 """Run with: python3 -m unittest discover tests   (from the project folder)
 Nothing here starts Claude Code; test_live.py does."""
+import fcntl
 import json
 import os
 import pty
 import select
-import subprocess
+import struct
 import sys
+import termios
 import time
 import unittest
 
@@ -56,12 +58,12 @@ class Reports(ScopeTest):
         t.write(t.repo / LOCAL, {"skillOverrides": {"one": "name-only"}, "model": "haiku", "disableClaudeAiConnectors": False})
         [one] = t.json("why", "one")
         self.assertEqual((one["value"], one["file"]), ("name-only", str(t.repo / LOCAL)))
-        self.assertEqual(one["others"], [{"value": "off", "file": str(t.cfg / "settings.json")}, {"value": "on", "file": None}])
-        self.assertEqual(t.json("why", "model")[0]["value"], '"haiku"')
+        self.assertEqual(one["others"], [{"value": "off", "file": str(t.cfg / "settings.json")}])
+        self.assertEqual(t.json("why", "model")[0]["value"], "haiku")
         [flag] = t.json("why", "disableClaudeAiConnectors")
         self.assertEqual((flag["value"], flag["file"]), ("true", str(t.cfg / "settings.json")))
         self.assertEqual(t.json("why", "plug")[0]["name"], "plug@mk")
-        self.assertIn("no skill", self.refused("why", "nothing"))
+        self.assertIn("nothing: no settings key", self.refused("why", "nothing"))
 
     def test_synced_skill_needs_both_keys(self):
         t = self.t
@@ -85,7 +87,7 @@ class Reports(ScopeTest):
             "permissions": {"allow": [f"Bash(curl {SECRET})"]}, "pluginConfigs": {"plug@mk": {"options": {"k": SECRET}}},
             "hooks": {"Stop": [{"hooks": [{"type": "command", "command": SECRET}]}]}})
         names = ["s", "p", "plug", "env", "apiKeyHelper", "permissions", "pluginConfigs", "hooks"]
-        for args in (["list"], ["sources"], ["catalog"], *(["why", n] for n in names)):
+        for args in (["list", "-a"], ["sources", "-a"], ["list", "-l"], ["why", "-s"], ["why", "-m"], *(["why", n] for n in names)):
             for flag in ([], ["--json"]):
                 with self.subTest(args=args + flag):
                     self.assertNotIn(SECRET, self.ok(args[0], *flag, *args[1:]))
@@ -103,14 +105,14 @@ class Reports(ScopeTest):
     def test_missing_folder(self):
         self.assertIn("no such folder", self.refused("list", "nowhere"))
 
-    def test_catalog(self):
+    def test_list_json(self):
         t = self.t
         t.skill(t.cfg, "one", "skills")
         t.write(t.cfg / "skills/two/SKILL.md", "---\nname: two\ndescription: >-\n  Folded\n  text\ndisable-model-invocation: true\n---\n")
         t.write(t.cfg / "skills/three/SKILL.md", '---\ndescription: "Say \\"hi\\""\n---\n')
         t.plugin("plug")
         t.write(t.cfg / "output-styles/mine.md", "---\nname: My style\n---\nx")
-        data = t.json("catalog")
+        data = t.json("list")
         about = {i["name"]: i["description"] for i in data["items"]}
         self.assertEqual((about["one"], about["plug@mk"]), ("About one", "About plug"))
         self.assertEqual(about["two"], "Folded text (Claude never starts it by itself.)")
@@ -155,6 +157,15 @@ class Apply(ScopeTest):
             self.assertIn(part, text)
         self.assertIsNone(self.t.local())
 
+    def test_copies_another_projects_state(self):
+        t = self.t
+        other = t.home / "other"
+        other.mkdir()
+        t.git("init", "-q", at=other)
+        self.apply({"skillOverrides": {"one": "on", "two": "name-only"}, "enabledPlugins": {"plug@mk": True}, "model": "haiku"}, "--yes")
+        self.ok("apply", "--yes", "-", other, stdin=self.ok("list", "--json"))
+        self.assertEqual(t.local(other), t.local())
+
     def test_unknown_model_is_a_warning(self):
         self.assertIn("Warning: model", self.apply({"model": "gpt"}, "--yes"))
         self.assertEqual(self.t.local(), {"model": "gpt"})
@@ -175,14 +186,15 @@ class Apply(ScopeTest):
         self.assertIsNone(t.local())
 
 
-class Checklist(ScopeTest):
-    def edit(self, keys, at=None):
-        """Run the checklist in a real terminal and press the keys. Returns (exit status, screen output)."""
+class Screens(ScopeTest):
+    def screen(self, *args, keys="", at=None, **env):
+        """Run a command in a real terminal and press the keys. Returns (exit status, screen output)."""
         pid, fd = pty.fork()
         if pid == 0:
             os.chdir(at or self.t.repo)
-            os.execve(sys.executable, [sys.executable, str(TOOL), "edit"], {**self.t.env, "TERM": "xterm", "LINES": "40", "COLUMNS": "140"})
-        out, sent, end = b"", False, time.time() + 15
+            os.execve(sys.executable, [sys.executable, str(TOOL), *map(str, args)], {**self.t.env, "TERM": "xterm-256color", **env})
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
+        out, end, keys = b"", time.time() + 15, list(keys)
         while time.time() < end:
             if select.select([fd], [], [], 0.1)[0]:
                 try:
@@ -192,40 +204,111 @@ class Checklist(ScopeTest):
                 if not chunk:
                     break
                 out += chunk
-            if not sent and b"q quit" in out:
-                os.write(fd, keys.encode())
-                sent = True
+            elif keys and b"q quit" in out:  # one at a time, once the screen is still
+                os.write(fd, keys.pop(0).encode())
         os.close(fd)
         return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), out.decode(errors="replace")
 
+    def user(self):
+        return json.loads((self.t.cfg / "settings.json").read_text())
+
     def setUp(self):
         super().setUp()
+        t = self.t
         for name in ("one", "two"):
-            self.t.skill(self.t.cfg, name, "skills")
-        self.t.write(self.t.cfg / "settings.json", {"skillOverrides": {"two": "off"}})
+            t.skill(t.cfg, name, "skills")
+        t.write(t.cfg / ".claude.json", servers("two", "srv"))
+        t.write(t.cfg / "settings.json", {"skillOverrides": {"two": "off"}, "verbose": False, "env": {"A": "b"}})
 
-    def test_save_keeps_other_keys_and_writes_changed_rows(self):
+    def test_conf_keeps_other_keys_and_writes_changed_rows(self):
         self.t.write(self.t.repo / LOCAL, {"model": "haiku", "skillOverrides": {"gone": "off"}})
-        status, _ = self.edit("j \r")  # the second row, two: on
-        self.assertEqual((status, self.t.local()), (0, {"model": "haiku", "skillOverrides": {"gone": "off", "two": "on"}}))
-        status, _ = self.edit("jg\r")
-        self.assertEqual((status, self.t.local()), (0, {"model": "haiku", "skillOverrides": {"gone": "off"}}))
+        self.assertEqual(self.screen("conf", keys="j \r")[0], 0)  # the second row, two: on
+        self.assertEqual(self.t.local(), {"model": "haiku", "skillOverrides": {"gone": "off", "two": "on"}})
+        self.assertEqual(self.screen("conf", keys="jg\r")[0], 0)
+        self.assertEqual(self.t.local(), {"model": "haiku", "skillOverrides": {"gone": "off"}})
 
-    def test_quit_changes_nothing(self):
-        status, _ = self.edit(" q")
-        self.assertEqual((status, self.t.local()), (1, None))
+    def test_conf_keeps_what_a_session_wrote_meanwhile(self):
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.t.repo)
+            os.execve(sys.executable, [sys.executable, str(TOOL), "conf"], {**self.t.env, "TERM": "xterm-256color"})
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 160, 0, 0))
+        out = b""
+        while b"q quit" not in out:
+            out += os.read(fd, 65536)
+        self.t.write(self.t.repo / LOCAL, {"skillOverrides": {"gone": "off"}, "model": "haiku"})
+        os.write(fd, b" ")
+        while b"(1)" not in out:
+            out += os.read(fd, 65536)
+        os.write(fd, b"\r")
+        try:
+            while os.read(fd, 65536):
+                pass
+        except OSError:
+            pass
+        os.close(fd)
+        os.waitpid(pid, 0)
+        self.assertEqual(self.t.local(), {"skillOverrides": {"gone": "off", "one": "off"}, "model": "haiku"})
 
-    def test_subfolder_and_worktree_write_to_the_root(self):
+    def test_conf_quit_changes_nothing(self):
+        self.assertEqual((self.screen("conf", keys=" q")[0], self.t.local()), (1, None))
+
+    def test_conf_in_subfolder_and_worktree_writes_to_the_root(self):
         for folder in (self.t.sub, self.t.wt):
             with self.subTest(folder=folder):
-                status, out = self.edit("m\r", at=folder)
+                status, out = self.screen("conf", keys="m\r", at=folder)
                 self.assertEqual((status, self.t.local()), (0, {"skillOverrides": {"one": "user-invocable-only"}}))
                 self.assertIn("applies to the whole repository", out)
                 self.assertFalse((folder / ".claude").exists())
                 (self.t.repo / LOCAL).unlink()
 
+    def test_conf_of_another_file_shows_that_file(self):
+        self.t.write(self.t.repo / LOCAL, {"skillOverrides": {"two": "name-only"}})
+        status, out = self.screen("conf", "user", keys="j \r")
+        self.assertEqual(status, 0)
+        self.assertIn("but local says name only", out)
+        self.assertEqual(self.user(), {"verbose": False, "env": {"A": "b"}})  # on is the default, so no entry
+        self.assertEqual(self.t.local(), {"skillOverrides": {"two": "name-only"}})
+        self.screen("conf", "shared", keys="n\r")
+        self.assertEqual(json.loads((self.t.repo / SHARED).read_text()), {"skillOverrides": {"one": "name-only"}})
+
+    def test_conf_cannot_undo_a_denial_elsewhere(self):
+        self.t.write(self.t.cfg / "settings.json", deny("srv"))
+        status, out = self.screen("conf", keys="jjj q")  # one, two, built-in skills, srv
+        self.assertIn("Stays off: settings.json (user)", out)
+
+    def test_edit_changes_the_chosen_file(self):
+        t = self.t
+        status, out = self.screen("edit", "-k", "two", keys=" \r")  # starts on the file that decides: user, off -> not set
+        self.assertEqual((status, self.user(), t.local()), (0, {"verbose": False, "env": {"A": "b"}}, None))
+        self.assertIn("< decides", out)
+        self.screen("edit", "-m", "two", keys=" \r")  # no file decides: starts on local
+        self.assertEqual(t.local(), deny("two"))
+        self.screen("edit", "verbose", keys="kk \r")
+        self.assertEqual(t.local(), {**deny("two"), "verbose": True})
+        self.assertEqual(self.user()["verbose"], False)
+
+    def test_edit_asks_which(self):
+        status, out = self.screen("edit", "two")
+        self.assertEqual(status, 2)
+        self.assertRegex(out, r"(?s)add a flag.*-k  two.*-m  two")
+
+    def test_open_in_editor(self):
+        t = self.t
+        editor = t.home / "editor"
+        t.write(editor, '#!/bin/sh\necho "$1" >> "$HOME/opened"\n')
+        editor.chmod(0o755)
+        t.write(t.repo / "CLAUDE.md", "x")
+        t.write(t.repo / ".mcp.json", servers("p"))
+        self.assertEqual(self.screen("edit", "-i", "CLAUDE.md", EDITOR=str(editor))[0], 0)
+        self.assertEqual(self.screen("conf", ".mcp.json", EDITOR=str(editor))[0], 0)
+        self.assertEqual(self.screen("edit", "env", keys="eq", EDITOR=str(editor))[0], 1)
+        self.assertEqual((t.home / "opened").read_text().split(), [str(t.repo / "CLAUDE.md"), str(t.repo / ".mcp.json"), str(t.cfg / "settings.json")])
+        self.assertIn("running sessions rewrite", self.screen("conf", t.cfg / ".claude.json")[1])
+
     def test_needs_a_terminal(self):
-        self.assertIn("needs a terminal", self.refused("edit"))
+        self.assertIn("needs a terminal", self.refused("conf"))
+        self.assertIn("needs a terminal", self.refused("edit", "two"))
 
 
 class CommandLine(ScopeTest):
@@ -238,21 +321,55 @@ class CommandLine(ScopeTest):
         self.assertEqual(top, self.ok("-h"))
         self.assertNotIn("[-h]", top)
         about = self.ok("help", "why")
-        self.assertIn("usage: claude-scope why [--json] NAME [DIR]", about)
+        self.assertIn("usage: claude-scope why [-s] [-m] [-i] [-k] [-p] [--json] [NAME] [DIR]", about)
         for args in (["why", "-h"], ["--help", "why"], ["why", "x", "--help"], ["help", "why", "-h"]):
             self.assertEqual(self.ok(*args), about)
 
     def test_complete(self):
         t = self.t
         t.skill(t.cfg, "one", "skills")
-        t.write(t.cfg / "settings.json", {"model": "opus"})
-        self.assertEqual(self.complete(""), ["edit", "list", "sources", "why", "catalog", "apply", "help"])
+        t.plugin("plug")
+        t.write(t.cfg / ".claude.json", servers("srv"))
+        t.write(t.cfg / "settings.json", {"theme": "dark"})
+        t.write(t.repo / "CLAUDE.md", "x")
+        self.assertEqual(self.complete(""), ["list", "sources", "why", "edit", "conf", "apply", "help"])
         self.assertEqual(self.complete("help", "wh"), ["why"])
-        self.assertEqual(self.complete("why", ""), ["one", "model"])
-        self.assertEqual(self.complete("why", "--json", "o"), ["one"])
+        for command in ("why", "edit"):
+            self.assertEqual(self.complete(command, "-m", ""), ["srv"])
+            self.assertEqual(self.complete(command, "-kp", ""), ["one", "plug@mk"])
+            self.assertEqual(self.complete(command, "--settings", ""), ["model", "outputStyle", "theme"])
+            self.assertEqual(self.complete(command, "-i", ""), ["~/w/repo/CLAUDE.md"])
+            self.assertEqual(self.complete(command, "o"), ["one", "outputStyle"])
+        self.assertEqual(self.complete("conf", ""), ["local", "shared", "user"])
         self.assertEqual(self.complete("apply", "-"), ["--yes"])
         self.assertEqual(self.complete("why", "one", ""), [])
         self.assertEqual(self.complete("nope", ""), [])
+
+
+class Output(ScopeTest):
+    def test_color_only_where_wanted(self):
+        self.t.skill(self.t.cfg, "one", "skills")
+        for args in (["list"], ["sources"], ["why", "one"]):
+            self.assertNotIn("\033", self.ok(*args))
+            self.t.env["FORCE_COLOR"] = "1"
+            self.assertIn("\033[", self.ok(*args))
+            self.t.env["NO_COLOR"] = "1"
+            self.assertNotIn("\033", self.ok(*args))
+            del self.t.env["FORCE_COLOR"], self.t.env["NO_COLOR"]
+
+    def test_rules_are_one_line(self):
+        for name in ("a", "b"):
+            self.t.write(self.t.cfg / f"rules/{name}.md", "x")
+        self.assertIn("~/cfg/rules/*.md  2 files", self.ok("sources"))
+        self.assertNotIn("a.md", self.ok("sources"))
+        self.assertIn("a.md, b.md", self.ok("sources", "-i"))
+
+    def test_flags_choose_kinds(self):
+        self.t.write(self.t.cfg / "settings.json", {"model": "opus"})
+        self.t.write(self.t.cfg / "CLAUDE.md", "x")
+        self.assertNotIn("CLAUDE.md", self.ok("sources", "-s"))
+        self.assertIn("CLAUDE.md", self.ok("sources", "-si"))
+        self.assertIn("no MCP server of that name", self.refused("why", "-m", "model"))
 
 
 if __name__ == "__main__":

@@ -64,22 +64,22 @@ def loaded(tree, folder):
 
 
 def reported(tree, folder):
-    items = tree.json("list", folder)
+    items = tree.json("list", folder)["items"]
     files = tree.json("sources", folder)
     on = {section: {i["name"] for i in items if i["section"] == section and i["value"] != "off"}
           for section in ("Skills", "Plugins", "MCP servers")}
     bundled = {n for n in on["Skills"] if n.startswith("(")}
 
     def names(kind):
-        return {n for f in files if f["group"] == "definitions" and Path(f["path"]).name == kind for n in f["contributes"]}
+        return {n for f in files if f["group"] == "skills" and Path(f["path"]).name == kind for n in f["contributes"]}
     texts = set()
     for f in files:
-        if f["group"] in ("instructions", "memory") and f["status"] == "loaded":
+        if f["group"] == "instructions" and f["status"] == "loaded":
             texts.add(f["path"])
             texts |= {c[1:].replace("~", str(tree.home), 1) for c in f["contributes"] if "needs approval" not in c}
-    style = json.loads(tree.run("why", "--json", "outputStyle", folder).stdout or '[{"value": "\\"default\\""}]')
+    style = tree.json("why", "outputStyle", folder)[0]["value"]
     return {"skills": on["Skills"] - bundled, "bundled skills": bool(bundled), "commands": names("commands"), "agents": names("agents"),
-            "plugins": on["Plugins"], "servers": on["MCP servers"], "style": json.loads(style[0]["value"]),
+            "plugins": on["Plugins"], "servers": on["MCP servers"], "style": "default" if style == "not set" else style,
             "instructions": {str(Path(t).relative_to(tree.top)) for t in texts}}
 
 

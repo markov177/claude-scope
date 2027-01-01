@@ -5,27 +5,37 @@ there. Python 3.13+, standard library only. Linked as `~/coding/claude/bin/claud
 `KICKOFF.md`, from when the tool was called `claude-pick`.
 
 ```
-claude-scope edit                      # a checklist; then start claude: claude-scope edit && claude
-claude-scope list [--json] [DIR]       # what is on and off
-claude-scope sources [--json] [DIR]    # every file that contributes, with its scope
-claude-scope why [--json] NAME [DIR]   # one value: the file that decided it, and those that lost
-claude-scope catalog [--json] [DIR]    # a description of everything there is to choose from
-claude-scope apply [--yes] FILE [DIR]  # check recommended settings, show the difference, write them
-claude-scope help [COMMAND]            # -h and --help do the same
+claude-scope list [-l] [KIND] [--json] [DIR]    # what is on and off; -l adds descriptions
+claude-scope sources [KIND] [--json] [DIR]      # which files count; a KIND adds what each contributes
+claude-scope why [KIND] [--json] [NAME] [DIR]   # the file that decided NAME, and those it overrides
+claude-scope edit [KIND] NAME [DIR]             # change one name, in any of the files that can set it
+claude-scope conf [SOURCE] [DIR]                # change one file, all its names: local, shared, user or a path
+claude-scope apply [--yes] FILE [DIR]           # set many values from JSON, after checking them
+claude-scope help [COMMAND]                     # -h and --help do the same
 ```
 
-`DIR` is the folder `claude` would be started in. Exit status: 0; 1 if you quit `edit` or don't confirm
-`apply`; 2 for an error or a refusal.
+`KIND` is `-s` settings, `-m` MCP servers, `-i` instructions, `-k` skills, `-p` plugins; `list` and `sources` also
+take `-a` for all. It narrows Tab as well: `claude-scope why -m <TAB>` offers the MCP servers.
+`DIR` is the folder `claude` would be started in. Typical use: `claude-scope conf && claude`.
+
+Exit status: 0; 1 if you quit `edit` or `conf` or don't confirm `apply`; 2 for an error or a refusal.
+Colors are left out when the output isn't a terminal or `NO_COLOR` is set; `FORCE_COLOR` keeps them.
 
 ## What it writes
 
-Only `.claude/settings.local.json`, and only the entries that change. An entry that equals what the other files
-already give is removed. In a subfolder or worktree it writes to the main checkout's root, which affects the
-whole repository; the checklist says so.
+The settings files you change in `edit` or `conf`, and only the entries that change; the file is read again just
+before. `conf` removes an entry that equals what the weaker files give, `edit` writes exactly what you choose. The
+project's local file is at the main checkout's root, also from a subfolder or worktree; the screen says so.
+In both, `e` opens the file in `$EDITOR`. `~/.claude.json` is never written, because running sessions rewrite it.
 
-## Recommended settings for a new project
+## apply
 
-`catalog --json` lists the choices. Write the chosen ones to a file and pass it to `apply`:
+For scripts and for Claude, which can't use the two screens. It is the counterpart of `list --json`:
+
+    claude-scope list --json OLD | claude-scope apply --yes - NEW     # copy a project's choices
+
+For a new project Claude picks names from `list --json`, writes them to a file, and you approve the difference that
+`apply` shows:
 
 ```json
 {
@@ -38,7 +48,7 @@ whole repository; the checklist says so.
 }
 ```
 
-`apply` refuses other keys, unknown names, and choices that another file would overrule. It also refuses a folder
+It refuses other keys, unknown names, and choices that another file would overrule. It also refuses a folder
 that isn't the root of a repository: run `git init` first, or the settings would go to the repository around it.
 
 ## Which files count
@@ -61,7 +71,7 @@ Checked against Claude Code 2.1.358 by `tests/test_live.py`. `config_files()` is
 
 - Synced skills and plugins need a signed-in session, so the live tests leave them out. Managed settings and
   workflows follow the docs, untested. `sources` marks these.
-- `list` and `edit` leave out Claude Code's `@builtin` plugins, claude.ai connectors and plugin skills.
+- `list` and `conf` leave out Claude Code's `@builtin` plugins, claude.ai connectors and plugin skills.
 - Not taken into account: `allowedMcpServers`, the approval that an interactive session asks for before it uses
   a `.mcp.json` server, and keys that Claude Code ignores in project files.
 - Text values are printed only for a few harmless keys (`PRINTABLE`). For the rest it says that they are set.
