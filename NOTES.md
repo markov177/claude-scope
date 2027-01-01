@@ -18,3 +18,14 @@ Linked from `~/coding/claude/bin`; the file is `claude_scope.py`. Its Bash compl
 - In a subfolder or worktree it writes to the main checkout's root.
 - Recommendations cover skills, plugins, MCP servers, model and output style, not permissions.
 - A project may have its repo and `settings.local.json` before its kickoff.
+- `check` reviews settings suggested in `.claude/settings.suggested.json`, each with a reason, before the first session.
+  `apply` is for scripts.
+
+## Wrapup (2027-01-01)
+- Started: 2027-01-01 02:25 EST, context 32,846; wrapup: 2027-01-01 05:02 EST, context 393,815
+- Model: claude-opus-5-6, 148 replies
+- Done: the bugs of the first version are fixed, `sources` and `why` explain a folder's config, and recommended settings
+  can be prepared and reviewed. `tests/test_live.py` compares the answers with real sessions; all 43 tests pass.
+- `handoff` was prepared with a brief and recommended settings, and has been started since. That was with `apply`.
+  `check` came later and hasn't been used for a real project yet.
+- Nothing to build. Not covered by tests: synced skills and plugins in a live session, managed settings, workflows.
